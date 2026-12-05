@@ -83,6 +83,15 @@ class Element extends Knoten {
     this.localName = String(tag).toLowerCase();
     this.attribute = new Map();
     this.shadowRoot = null;
+    const werte = new Map();
+    this.style = {
+      setProperty: (n, w) => werte.set(n, String(w)),
+      removeProperty: (n) => werte.delete(n),
+      getPropertyValue: (n) => werte.get(n) || "",
+      get namen() {
+        return [...werte.keys()];
+      },
+    };
   }
   setAttribute(n, w) {
     this.attribute.set(n, String(w));
@@ -291,10 +300,34 @@ const ruhe = () => new Promise((f) => setImmediate(f));
   assert.strictEqual(r.querySelector(".titelzeile > ha-icon").getAttribute("icon"), "mdi:calendar-month-outline");
   assert(!r.querySelector(".kopf").hidden && !r.querySelector(".titelzeile > ha-icon").hidden);
   const stil = r.querySelector("style").textContent;
-  for (const regel of [".kopf { padding: 12px 12px 0 16px; }", "--mdc-icon-size: 24px; color: var(--primary-color)", "font-size: 20px; font-weight: 500", "--ha-card-border-width: 0px; --ha-card-box-shadow: none;", "@media (max-width: 480px) { .titel { font-size: 18px; } }"]) {
+  for (const regel of [
+    ".kopf { padding: 12px 12px 0 16px; }",
+    "--mdc-icon-size: var(--pebs-rahmen-icon, 24px); color: var(--primary-color)",
+    "font-size: var(--pebs-rahmen-titel, 20px); font-weight: var(--pebs-rahmen-staerke, 500)",
+    "--ha-card-border-width: 0px; --ha-card-box-shadow: none;",
+    "@media (max-width: 480px) { .titel { font-size: var(--pebs-rahmen-titel-schmal, 18px); } }",
+  ]) {
     assert(stil.includes(regel), `Stilregel fehlt: ${regel}`);
   }
   assert(!/--ha-card-border-radius/.test(stil), "Rundungen der inneren Karte dürfen nicht angefasst werden");
+  const kopfStil = r.querySelector(".kopf").style;
+  assert.deepStrictEqual(kopfStil.namen, [], "ohne Angaben gelten die Standardwerte aus dem CSS");
+
+  // Schriftgröße und -stärke
+  const k3 = document.createElement("pebs-rahmen-card");
+  const stil3 = () => k3.shadowRoot.querySelector(".kopf").style;
+  k3.setConfig({ titel: "T", titel_groesse: 24, titel_staerke: "fett", karte: { type: "custom:test-karte" } });
+  assert.strictEqual(stil3().getPropertyValue("--pebs-rahmen-titel"), "24px");
+  assert.strictEqual(stil3().getPropertyValue("--pebs-rahmen-titel-schmal"), "21.6px");
+  assert.strictEqual(stil3().getPropertyValue("--pebs-rahmen-icon"), "29px");
+  assert.strictEqual(stil3().getPropertyValue("--pebs-rahmen-staerke"), "700");
+  k3.setConfig({ titel: "T", titel_groesse: "18px", titel_staerke: "550", karte: { type: "custom:test-karte" } });
+  assert.strictEqual(stil3().getPropertyValue("--pebs-rahmen-titel"), "18px");
+  assert.strictEqual(stil3().getPropertyValue("--pebs-rahmen-staerke"), "600");
+  k3.setConfig({ titel: "T", titel_groesse: 20, titel_staerke: 500, karte: { type: "custom:test-karte" } });
+  assert.deepStrictEqual(stil3().namen, [], "Standardwerte setzen keine Variablen");
+  k3.setConfig({ titel: "T", titel_groesse: "riesig", titel_staerke: 1000, karte: { type: "custom:test-karte" } });
+  assert.deepStrictEqual(stil3().namen, [], "ungültige Werte fallen auf den Standard zurück");
   await ruhe();
   const innen = r.querySelector(".inhalt").children[0];
   assert(innen && innen.localName === "test-karte", "innere Karte fehlt");
@@ -349,9 +382,12 @@ const ruhe = () => new Promise((f) => setImmediate(f));
   ed.setConfig({ type: "custom:pebs-rahmen-card", titel: "A", icon: "mdi:x", grid_options: { columns: 12 }, karte: { type: "custom:test-karte" } });
   const form = ed.shadowRoot.querySelector("ha-form");
   const innenEd = ed.shadowRoot.querySelector("hui-card-element-editor");
-  assert.deepStrictEqual(form.data, { titel: "A", icon: "mdi:x" });
-  assert.deepStrictEqual(form.schema.map((s) => s.name), ["titel", "icon"]);
+  const namen = (schema) => schema.flatMap((s) => (s.schema ? namen(s.schema) : [s.name]));
+  assert.deepStrictEqual(form.data, { titel: "A", icon: "mdi:x", titel_groesse: 20, titel_staerke: "500" });
+  assert.deepStrictEqual(namen(form.schema), ["titel", "icon", "titel_groesse", "titel_staerke"]);
   assert.strictEqual(form.computeLabel({ name: "titel" }), "Überschrift");
+  assert.strictEqual(form.computeLabel({ name: "titel_groesse" }), "Schriftgröße");
+  assert.strictEqual(form.computeLabel({ name: "titel_staerke" }), "Schriftstärke");
   assert.deepStrictEqual(innenEd.value, { type: "custom:test-karte" });
   assert(innenEd.hass === hass && innenEd.lovelace && form.hass === hass);
 
@@ -362,6 +398,19 @@ const ruhe = () => new Promise((f) => setImmediate(f));
   const letzte = meldungen.pop();
   assert.deepStrictEqual(Object.keys(letzte), ["type", "titel", "grid_options", "karte"], "Reihenfolge im YAML");
   assert.deepStrictEqual(letzte.karte, { type: "custom:test-karte", tage: 7 });
+
+  // Schriftgröße und -stärke im Editor: eigene Werte ins YAML, Standardwerte nicht
+  const wertAendern = (value) => form.dispatchEvent(new CustomEvent("value-changed", { bubbles: true, composed: true, detail: { value } }));
+  wertAendern({ titel: "B", icon: "", titel_groesse: 26, titel_staerke: "700" });
+  const mitSchrift = meldungen.pop();
+  assert.deepStrictEqual(Object.keys(mitSchrift), ["type", "titel", "titel_groesse", "titel_staerke", "grid_options", "karte"]);
+  assert(mitSchrift.titel_groesse === 26 && mitSchrift.titel_staerke === 700, "Zahlen statt Text im YAML");
+  wertAendern({ titel: "B", icon: "", titel_groesse: 20, titel_staerke: "500" });
+  const ohneSchrift = meldungen.pop();
+  assert(!("titel_groesse" in ohneSchrift) && !("titel_staerke" in ohneSchrift), "Standardwerte gehören nicht ins YAML");
+  ed.setConfig({ type: "custom:pebs-rahmen-card", titel_staerke: 600, karte: { type: "custom:test-karte" } });
+  const auswahl = form.schema.find((s) => s.type === "grid").schema.find((s) => s.name === "titel_staerke").selector.select.options;
+  assert(auswahl.some((o) => o.value === "600") && form.data.titel_staerke === "600", "Stärke aus dem YAML fehlt in der Auswahl");
 
   const knopf = ed.shadowRoot.querySelector(".umschalter");
   assert(!knopf.hidden);
